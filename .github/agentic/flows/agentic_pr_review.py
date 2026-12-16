@@ -22,6 +22,7 @@ The agent plan and App come from `fastmcp_triage_config.pr_review`
 from __future__ import annotations
 
 import http.client
+import json
 import re
 import tempfile
 import time
@@ -39,7 +40,12 @@ from flows.agentic_github import REPOSITORY, GitHub, can_write
 from flows.agentic_intake import hold_reason
 from flows.agentic_labels import CONFIG_VARIABLE
 from flows.agentic_review_app import ReviewApp, review_client
-from flows.agentic_review_publication import EvidenceChanged, format_review, post_review
+from flows.agentic_review_publication import (
+    EvidenceChanged,
+    format_review,
+    post_review,
+    verdict,
+)
 from flows.agentic_stack_runtime import (
     AgentPlan,
     intake_tools,
@@ -166,8 +172,25 @@ def reviewed_at(github: GitHub, number: int, reviewer: str) -> str | None:
     return latest.get("commit_id") if latest else None
 
 
-# A head the reviewer judged, then the public part of what it said.
-REVIEW_OUTCOME = re.compile(r"\*\*(Light|Standard|Heavy) · ([a-z ]+)\.\*\*")
+# A head the reviewer judged, then the public part of what it said. Reviews
+# carry their tier and outcome in a hidden line; older ones led with them.
+REVIEW_STATE = re.compile(r"<!-- fastmcp-pr-review:v1 (\{.*?\}) -->")
+LEGACY_OUTCOME = re.compile(r"\*\*(Light|Standard|Heavy) · ([a-z ]+)\.\*\*")
+
+
+def review_state(body: str) -> tuple[str | None, str | None, str]:
+    """The tier, outcome and public text of a PR lane review body."""
+    if found := REVIEW_STATE.search(body):
+        try:
+            state = json.loads(found.group(1))
+        except ValueError:
+            state = {}
+        said = body[found.end() :].lstrip()
+        return state.get("tier"), state.get("outcome"), said
+    if found := LEGACY_OUTCOME.search(body):
+        tier, outcome = found.group(1).lower(), found.group(2).replace(" ", "_")
+        return tier, outcome, body[found.start() :]
+    return None, None, body
 
 
 def previous_review(
@@ -184,15 +207,13 @@ def previous_review(
     """
     if not review or not review.get("commit_id") or review["commit_id"] == head:
         return {}
-    body = review.get("body") or ""
-    found = REVIEW_OUTCOME.search(body)
-    summary = body[found.start() :] if found else body
+    tier, outcome, said = review_state(review.get("body") or "")
     previous = {
         "previous_review": {
             "head_sha": review["commit_id"],
-            "tier": found.group(1).lower() if found else None,
-            "outcome": found.group(2).replace(" ", "_") if found else None,
-            "said": summary[:4000],
+            "tier": tier,
+            "outcome": outcome,
+            "said": said[:4000],
         }
     }
     if previous["previous_review"]["outcome"] not in ("findings", "no_findings"):
@@ -255,13 +276,17 @@ def pr_context(github: GitHub, pr: dict) -> dict:
 
 
 def review_text(number: int, head: str, base: str, result: dict) -> str:
+    # The verdict leads, worded like the issue lane's; tier and outcome ride in a
+    # hidden line for the next review and the floor to read.
+    state = json.dumps({"tier": result["tier"], "outcome": result["outcome"]})
     summary = (
-        f"**{result['tier'].capitalize()} · {result['outcome'].replace('_', ' ')}.** "
-        f"{result['attacked']} {result['result']}"
+        f"<!-- fastmcp-pr-review:v1 {state} -->\n\n"
+        f"{verdict(result['outcome'])} {result['result']}"
     )
     if result["requested_change"].strip():
         summary += "\n\n" + result["requested_change"]
-    return format_review(number, head, base, summary, result["checks"])
+    details = f"{result['attacked']} {result['checks']}".strip()
+    return format_review(number, head, base, summary, details)
 
 
 @flow(name="fastmcp-pr-review", timeout_seconds=1200)
