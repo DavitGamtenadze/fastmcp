@@ -275,8 +275,8 @@ async def test_json_or_file_alternatives_both_return(
     assert base64.b64decode(resource.resource.blob) == ZIP_BYTES
 
 
-async def _call_text_route(body: str) -> Any:
-    """Call a tool whose route is declared and served as `text/plain`."""
+async def _call_text_route(body: str, media_type: str = "text/plain") -> Any:
+    """Call a tool whose route is declared and served as a text media type."""
     spec = {
         "openapi": "3.1.0",
         "info": {"title": "Text", "version": "1"},
@@ -287,7 +287,7 @@ async def _call_text_route(body: str) -> Any:
                     "responses": {
                         "200": {
                             "description": "OK",
-                            "content": {"text/plain": {"schema": {"type": "string"}}},
+                            "content": {media_type: {}},
                         }
                     },
                 }
@@ -296,9 +296,7 @@ async def _call_text_route(body: str) -> Any:
     }
 
     def handler(request: httpx2.Request) -> httpx2.Response:
-        return httpx2.Response(
-            200, content=body, headers={"content-type": "text/plain"}
-        )
+        return httpx2.Response(200, content=body, headers={"content-type": media_type})
 
     async with httpx2.AsyncClient(
         base_url="http://test", transport=httpx2.MockTransport(handler)
@@ -322,3 +320,10 @@ async def test_json_object_served_as_text_keeps_structured_content():
     result = await _call_text_route('{"name": "a"}')
 
     assert result.structured_content == {"name": "a"}
+
+
+@pytest.mark.parametrize("media_type", ["text/json", "text/x.api+json"])
+async def test_json_scalar_in_a_json_text_type_keeps_its_type(media_type: str):
+    result = await _call_text_route("true", media_type)
+
+    assert result.structured_content == {"result": True}

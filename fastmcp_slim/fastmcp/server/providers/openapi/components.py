@@ -38,7 +38,10 @@ from fastmcp.utilities.openapi.director import (
     _missing_path_arguments,
     _prepare_parameter_map,
 )
-from fastmcp.utilities.openapi.schemas import _json_body_accepts_extra_properties
+from fastmcp.utilities.openapi.schemas import (
+    _is_json_media_type,
+    _json_body_accepts_extra_properties,
+)
 from fastmcp.utilities.tasks import TaskConfig
 
 if TYPE_CHECKING:
@@ -391,7 +394,9 @@ class OpenAPITool(Tool):
         """
         if isinstance(result, dict | list) or self.output_schema is not None:
             return False
-        return _is_text_media_type(_response_media_type(response))
+        media_type = _response_media_type(response)
+        # `text/json` and `text/*+json` are JSON, and their scalars keep their types.
+        return _is_text_media_type(media_type) and not _is_json_media_type(media_type)
 
     def _structure_json(self, result: Any) -> tuple[dict[str, Any], bool]:
         """Return structured content and whether the client must unwrap it."""
